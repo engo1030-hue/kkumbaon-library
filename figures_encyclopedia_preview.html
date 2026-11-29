@@ -1383,9 +1383,9 @@ html, body, .top-bar {
     <div class="lightbox-cap serif" id="lightboxCap"></div>
   </div>
 
-  <script src="figures_encyclopedia_data.js?v=20261103_clean"></script>
+  <script src="figures_encyclopedia_data.js?v=20261129_fix"></script>
   <script>
-    const DATA = window.KKUMDIDO_FIGURES_DATA || { figures: [] };
+    const DATA = window.KKUMDIDO_FIGURES_DATA || window.FIGURES_ENCYCLOPEDIA_DATA || { figures: [] };
     const FIGS = DATA.figures || [];
     const FIG_MAP = {};
     const NAME_TO_PID = {};

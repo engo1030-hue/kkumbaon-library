@@ -1,4 +1,4 @@
-window.FIGURES_ENCYCLOPEDIA_DATA = {
+window.KKUMDIDO_FIGURES_DATA = window.FIGURES_ENCYCLOPEDIA_DATA = {
   "meta": {
     "updatedAt": "2026-11-09",
     "totalFigures": 350,
