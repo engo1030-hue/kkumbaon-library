@@ -738,8 +738,8 @@
           return resolve(window._KKUM_DB_B64[chunkName]);
         }
         const candidates = [
-          `./assets/db_chunks/${chunkName}.js?v=20261111_full`,
-          `../assets/db_chunks/${chunkName}.js?v=20261111_full`
+          `./assets/db_chunks/${chunkName}.js?v=20261205_c60`,
+          `../assets/db_chunks/${chunkName}.js?v=20261205_c60`
         ];
         let idx = 0;
         function tryNext() {
@@ -782,7 +782,7 @@
       if (_LOADED_V_ARCH.has(no)) return;
       try {
         const pad = String(no).padStart(2, '0');
-        const dmap = await _fetchDecV(`./assets/db_chunks/kkumdido_detail_${pad}.dat?v=20261111_full`);
+        const dmap = await _fetchDecV(`./assets/db_chunks/kkumdido_detail_${pad}.dat?v=20261205_c60`);
         DATA.forEach(m => { if (Number(m.archive_no) === no && dmap[m.id]) m.detail = dmap[m.id]; });
         _LOADED_V_ARCH.add(no);
       } catch (_) {}
@@ -1182,7 +1182,7 @@
 
     (async function() {
       try {
-        DATA = await _fetchDecV('./assets/db_chunks/kkumdido_core_idx.dat?v=20261111_full');
+        DATA = await _fetchDecV('./assets/db_chunks/kkumdido_core_idx.dat?v=20261205_c60');
         DATA.forEach(item => {
           item.title = item.title.replace(/^\[[A-Z]\d{3}\]\s*/, '');
           DATA_MAP[item.id] = item;
