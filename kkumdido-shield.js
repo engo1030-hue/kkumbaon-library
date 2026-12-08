@@ -13,12 +13,15 @@
   var VAULT_STORAGE_KEY = 'kkumdido_admin_vault_v2';
   var SESSION_VISIT_KEY = 'kkumdido_session_visited_pages_v2';
 
-  // [실시간 관제 스트림 활성화 2026.11.26] 2중 마스킹 & 난독화 암호화 보안 채널 적용
+  // [실시간 관제 스트림 & 오사카 24/7 영구 보관 연동 2026.12.08] 2중 마스킹 & 난독화 암호화 보안 채널 적용
   var CLOUD_TELEMETRY_ENABLED = true;
   var NTFY_TOPIC = "kkd_vault_live_stream_2026_8b71d93a4f";
   var NTFY_URL = "https://ntfy.sh/" + NTFY_TOPIC;
+  var NTFY_PERM_TOPIC = "kkd_vault_perm_snap_2026_8b71d93a4f";
+  var NTFY_PERM_URL = "https://ntfy.sh/" + NTFY_PERM_TOPIC;
   var MQTT_BROKER_URL = "wss://broker.emqx.io:8084/mqtt";
   var MQTT_PREFIX = "kkumbaon/kkd_live_stream_2026_8b71d93a4f";
+  var permanentVaultSynced = false;
 
   function secureWrap(obj) {
     try {
@@ -1235,13 +1238,14 @@
             { qos: 1, retain: true }
           );
         }
-        publishMasterVaultSnapshot(client, vault);
+        // [덮어쓰기 버그 수정 2026.12.08] 일반 방문자 브라우저는 절대 master_vault를 덮어쓰지 않음 (오사카 24/7 영구 서버 전담)
       } catch (e2) {}
     });
   }
 
   function publishMasterVaultSnapshot(client, vault) {
-    if (!client || !client.connected || !vault) return;
+    // 오직 목사님 관리자 세션에서만 누적 병합본 송출 허용 (일반 방문자 덮어쓰기 원천 차단)
+    if (!isPastorAdmin() || !client || !client.connected || !vault) return;
     try {
       var snap = sanitizeForPublicCloud({
         kind: "vault_snapshot",
@@ -1252,6 +1256,102 @@
       });
       client.publish(MQTT_PREFIX + "/master_vault", secureWrap(snap), { qos: 1, retain: true });
     } catch (e) {}
+  }
+
+  // 다른 브라우저/기기에 남아 있던 기존 로컬 명부가 영구 서버에 없는 경우 자동 흡수·백업
+  function uploadMissingLocalMembersToServer(localVault, serverSnap) {
+    if (!CLOUD_TELEMETRY_ENABLED || !isPastorAdmin() || !localVault) return;
+    try {
+      var serverMembers = (serverSnap && serverSnap.members) ? serverSnap.members : {};
+      var missingMembers = {};
+      var missingCount = 0;
+      Object.keys(localVault.members || {}).forEach(function (cno) {
+        var m = localVault.members[cno];
+        if (m && !isInternalOrBotRecord(m) && !serverMembers[cno]) {
+          missingMembers[cno] = m;
+          missingCount++;
+        }
+      });
+      if (missingCount > 0) {
+        var patchSnap = sanitizeForPublicCloud({
+          kind: "vault_snapshot",
+          source: "admin_browser_recovery",
+          updatedAt: formatNowTs(),
+          members: missingMembers,
+          visitors: {},
+          logs: []
+        });
+        var wrapped = secureWrap(patchSnap);
+        fetch(NTFY_URL, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain; charset=utf-8" },
+          body: wrapped
+        }).catch(function () {});
+      }
+    } catch (e) {}
+  }
+
+  // ntfy.sh 영구 스냅샷 채널의 단일(SEC::) 및 분할(CHUNK::) 메시지 안전 조립
+  function parseNtfyPermanentSnapshot(txt) {
+    var lines = (txt || "").split("\n");
+    var directSnapshots = [];
+    var chunkBatches = {};
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i].trim();
+      if (!line) continue;
+      try {
+        var outer = JSON.parse(line);
+        if (!outer || outer.event !== "message" || !outer.message) continue;
+        var msg = String(outer.message);
+        if (msg.indexOf("CHUNK::") === 0) {
+          var m = msg.match(/^CHUNK::([^:]+):(\d+)\/(\d+):([\s\S]*)$/);
+          if (m) {
+            var bid = m[1];
+            var idx = parseInt(m[2], 10);
+            var tot = parseInt(m[3], 10);
+            if (!chunkBatches[bid]) {
+              chunkBatches[bid] = { total: tot, parts: {}, time: outer.time || 0 };
+            }
+            chunkBatches[bid].parts[idx] = m[4];
+            if ((outer.time || 0) > chunkBatches[bid].time) {
+              chunkBatches[bid].time = outer.time || 0;
+            }
+          }
+        } else {
+          var inner = secureUnwrap(msg);
+          if (inner && inner.kind === "vault_snapshot") {
+            directSnapshots.push({ time: outer.time || 0, snap: inner });
+          }
+        }
+      } catch (e2) {}
+    }
+    var bestTime = -1;
+    var bestSnap = null;
+    for (var d = 0; d < directSnapshots.length; d++) {
+      if (directSnapshots[d].time >= bestTime) {
+        bestTime = directSnapshots[d].time;
+        bestSnap = directSnapshots[d].snap;
+      }
+    }
+    Object.keys(chunkBatches).forEach(function (bid) {
+      var b = chunkBatches[bid];
+      if (Object.keys(b.parts).length === b.total) {
+        var joined = "";
+        var ok = true;
+        for (var k = 1; k <= b.total; k++) {
+          if (typeof b.parts[k] !== "string") { ok = false; break; }
+          joined += b.parts[k];
+        }
+        if (ok) {
+          var decoded = secureUnwrap(joined);
+          if (decoded && decoded.kind === "vault_snapshot" && b.time >= bestTime) {
+            bestTime = b.time;
+            bestSnap = decoded;
+          }
+        }
+      }
+    });
+    return bestSnap;
   }
 
   function ensureMqttClient(callback) {
@@ -1399,12 +1499,33 @@
     var doneCount = 0;
     var finish = function () {
       doneCount++;
-      if (doneCount >= 2 && typeof onComplete === "function") {
+      if (doneCount >= 3 && typeof onComplete === "function") {
         onComplete(getLocalVault());
       }
     };
 
-    // 1) ntfy.sh 폴링 동기화
+    // 1) 오사카 24/7 영구 보관 서버 스냅샷(HTTPS) 우선 동기화
+    try {
+      fetch(NTFY_PERM_URL + "/json?poll=1&since=all", { cache: "no-store" })
+        .then(function (res) { return res.text(); })
+        .then(function (txt) {
+          var permSnap = parseNtfyPermanentSnapshot(txt);
+          var vault = getLocalVault();
+          if (permSnap) {
+            permanentVaultSynced = true;
+            // 다른 브라우저에 남아 있던 미등록 로컬 회원이 있으면 영구 서버로 자동 백업
+            uploadMissingLocalMembersToServer(vault, permSnap);
+            if (applyEventToVault(vault, permSnap)) {
+              saveLocalVault(vault);
+              if (adminModalOpen) renderAdminDashboard();
+            }
+          }
+          finish();
+        })
+        .catch(function () { finish(); });
+    } catch (e) { finish(); }
+
+    // 2) ntfy.sh 최근 12시간 실시간 스트림 폴링 동기화
     try {
       fetch(NTFY_URL + "/json?poll=1&since=all", { cache: "no-store" })
         .then(function (res) { return res.text(); })
@@ -1432,12 +1553,12 @@
         .catch(function () { finish(); });
     } catch (e) { finish(); }
 
-    // 2) GoatCounter 실시간 카운트 동기화
+    // 3) GoatCounter 실시간 카운트 동기화
     fetchGoatCounterLiveStats(function () {
       finish();
     });
 
-    // 3) MQTT 클라이언트 활성화 확인
+    // 4) MQTT 클라이언트 활성화 확인
     ensureMqttClient();
   }
 
@@ -2225,12 +2346,13 @@
 
   function buildLiveSyncStatusText() {
     var ts = formatNowTs();
+    var permTag = permanentVaultSynced ? '오사카 24/7 영구보관 연동' : '실시간 관제 LIVE';
     if (liveGoatStats && liveGoatStats.ok) {
       var libTxt = liveGoatStats.library !== null ? (liveGoatStats.library.toLocaleString() + '명') : '-';
       var totTxt = liveGoatStats.total !== null ? (liveGoatStats.total.toLocaleString() + '명') : '-';
-      return '🟢 실시간 방문자 라이브 스트림 연동 중 (' + ts + ' · 도서관 ' + libTxt + ' / 전체 ' + totTxt + ' · 실시간 관제 LIVE)';
+      return '🟢 ' + permTag + ' (' + ts + ' · 도서관 ' + libTxt + ' / 전체 ' + totTxt + ')';
     }
-    return '🟢 실시간 스트림 수신 대기 중 (' + ts + ')';
+    return '🟢 ' + permTag + ' (' + ts + ')';
   }
 
   function openAdminModal() {
